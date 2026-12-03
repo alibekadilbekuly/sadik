@@ -1,6 +1,4 @@
 .env
 .env.production
-data/
 uploads/
 node_modules/
-*.sqlite*
