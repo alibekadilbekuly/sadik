@@ -1,0 +1,8 @@
+{
+  "name": "bobekzhai-kindergarten",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Private bilingual kindergarten management portal",
+  "scripts": { "start": "node src/server.js", "dev": "node --watch src/server.js", "test": "node --test" },
+  "engines": { "node": ">=22" }
+}

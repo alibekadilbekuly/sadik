@@ -1,0 +1,46 @@
+const {test,before,after}=require('node:test');
+const assert=require('node:assert/strict');
+const {spawn}=require('node:child_process');
+const fs=require('node:fs');
+const os=require('node:os');
+const path=require('node:path');
+let proc,base,tmp;
+async function req(url,method='GET',data,session){const headers={};if(data)headers['content-type']='application/json';if(session){headers.cookie=`sid=${session.sid}`;if(session.csrf)headers['x-csrf-token']=session.csrf;}const r=await fetch(base+url,{method,headers,body:data?JSON.stringify(data):undefined});const body=await r.json().catch(()=>({}));return {status:r.status,body,cookie:r.headers.get('set-cookie')};}
+async function login(email,password){const r=await req('/api/login','POST',{email,password});assert.equal(r.status,200);return {sid:r.cookie.match(/sid=([^;]+)/)[1],csrf:r.body.csrf,user:r.body.user};}
+before(async()=>{tmp=fs.mkdtempSync(path.join(os.tmpdir(),'bobekzhai-test-'));const port=30000+Math.floor(Math.random()*20000);base=`http://127.0.0.1:${port}`;proc=spawn(process.execPath,['src/server.js'],{cwd:path.resolve(__dirname,'..'),env:{...process.env,NODE_ENV:'production',SESSION_SECRET:'a'.repeat(48),DATA_DIR:tmp,PORT:String(port),PUBLIC_ORIGIN:base,SEED_DEMO:'false'},stdio:'ignore'});for(let i=0;i<80;i++){try{if((await fetch(base+'/health')).ok)return;}catch{}await new Promise(r=>setTimeout(r,100));}throw Error('server did not start');});
+after(()=>{proc?.kill();try{fs.rmSync(tmp,{recursive:true,force:true})}catch{}});
+test('first run, authentication, roles, and child data isolation',async()=>{
+ const initial=await req('/api/setup');assert.equal(initial.body.setup,true);
+ assert.equal((await req('/api/setup','POST',{name:'Admin',email:'admin@test.local',password:'administrator-password'})).status,201);
+ assert.equal((await req('/api/setup','POST',{name:'Other',email:'other@test.local',password:'another-password'})).status,409);
+ const admin=await login('admin@test.local','administrator-password');
+ const staffCreate=await req('/api/staff','POST',{name:'Educator',email:'educator@test.local',role:'staff',password:'educator-password'},admin);assert.equal(staffCreate.status,201);
+ const parentCreate=await req('/api/parents','POST',{name:'Parent',email:'parent@test.local',password:'parent-password'},admin);assert.equal(parentCreate.status,201);
+ const group=await req('/api/groups','POST',{name:'Sunbeams',age_range:'4-5',educator_id:staffCreate.body.id},admin);assert.equal(group.status,201);
+ const child=await req('/api/children','POST',{first_name:'Aruzhan',last_name:'Demo',birth_date:'2021-02-03',iin:'000000000000',medical_notes:'Fictional note',group_id:group.body.id,parent_ids:[parentCreate.body.id]},admin);assert.equal(child.status,201);
+ const otherChild=await req('/api/children','POST',{first_name:'Other',last_name:'Fictional',birth_date:'2021-03-03',group_id:group.body.id},admin);assert.equal(otherChild.status,201);
+ const staff=await login('educator@test.local','educator-password');const parent=await login('parent@test.local','parent-password');
+ assert.equal((await req('/api/children', 'GET',null,staff)).body.children.length,2);
+ assert.equal((await req('/api/children', 'GET',null,parent)).body.children.length,1);
+ assert.equal((await req('/api/groups/'+group.body.id+'/children','GET',null,admin)).body.children.length,2);
+ assert.equal((await req('/api/groups/'+group.body.id+'/children','GET',null,staff)).body.children.length,2);
+ assert.equal((await req('/api/groups/'+group.body.id+'/children','GET',null,parent)).body.children.length,1);
+ assert.equal((await req('/api/children', 'GET',null,parent)).body.children[0].iin,undefined);
+ assert.equal((await req('/api/staff','GET',null,parent)).status,403);
+ assert.equal((await req('/api/children','GET')).status,401);
+ assert.equal((await req('/api/attendance','POST',{child_id:child.body.id,status:'present'},parent)).status,403);
+ const mark=await req('/api/attendance','POST',{child_id:child.body.id,status:'present'},staff);assert.equal(mark.status,200);
+ assert.equal((await req('/api/attendance?day='+new Date().toISOString().slice(0,10),'GET',null,parent)).body.attendance[0].record.status,'present');
+ const managed=await req('/api/users','POST',{name:'Managed Parent',email:'managed@test.local',role:'parent',password:'managed-parent-password',child_id:child.body.id,relationship:'father'},admin);assert.equal(managed.status,201);
+ assert.equal((await req('/api/children/'+child.body.id,'PATCH',{first_name:'Aruzhan Updated',parent_ids:[managed.body.id]},admin)).status,200);
+ assert.equal((await req('/api/groups/'+group.body.id,'PATCH',{name:'Sunbeams Edited'},admin)).status,200);
+ assert.equal((await req('/api/groups/'+group.body.id,'PATCH',{name:'Blocked'}, {sid:admin.sid})).status,403);
+ const newAdmin=await req('/api/users','POST',{name:'Second Admin',email:'second-admin@test.local',role:'admin',password:'second-admin-password'},admin);assert.equal(newAdmin.status,201);
+ const demoteLast=await req('/api/users/'+admin.user.id,'PATCH',{role:'staff'},admin);assert.equal(demoteLast.status,400);
+ const managedSession=await login('managed@test.local','managed-parent-password');
+ const disableManaged=await req('/api/users/'+managed.body.id,'PATCH',{active:false},admin);assert.equal(disableManaged.status,200);
+ assert.equal((await req('/api/me','GET',null,managedSession)).status,401);
+ const update=await req('/api/users/'+newAdmin.body.id,'PATCH',{role:'staff',password:'new-managed-password'},admin);assert.equal(update.status,200);
+ assert.equal((await req('/api/login','POST',{email:'second-admin@test.local',password:'second-admin-password'})).status,401);
+ assert.equal((await req('/api/login','POST',{email:'second-admin@test.local',password:'new-managed-password'})).body.user.role,'staff');
+});

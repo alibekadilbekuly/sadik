@@ -1,0 +1,14 @@
+services:
+  bobekzhai:
+    build: .
+    ports: ["3000:3000"]
+    environment:
+      PORT: 3000
+      DATA_DIR: /data
+      SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET in .env}
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://localhost:3000}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+    volumes: ["bobekzhai-data:/data"]
+    restart: unless-stopped
+volumes:
+  bobekzhai-data:
